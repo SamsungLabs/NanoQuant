@@ -135,6 +135,11 @@ class NanoQuantLinear(nn.Module):
             else:
                 raise ValueError(f"Unknown kernel_type: {self.kernel_type}")
 
+            # The gemv and gemm kernels compute only the factorized matmul; add the
+            # bias here (the gemlite path already adds it in _gemlite_forward).
+            if self.kernel_type in ("gemv", "gemm") and self.bias is not None:
+                y = y + self.bias.to(y.dtype)
+
             if original_shape is not None:
                 y = y.view(original_shape[0], original_shape[1], -1)
 
