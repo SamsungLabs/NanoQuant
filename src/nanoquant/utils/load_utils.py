@@ -39,12 +39,12 @@ def load_model(model_id, seqlen=2048, device_map="cpu"):
     # load model with device_map
     if device_map == "cpu":
         # Default: load to CPU for calibration and training
-        model = AutoModelForCausalLM.from_pretrained(model_id, config=config, dtype=torch.bfloat16,
+        model = AutoModelForCausalLM.from_pretrained(model_id, config=config, torch_dtype=torch.bfloat16,
                                                      attn_implementation="sdpa", low_cpu_mem_usage=True,
                                                      trust_remote_code=True, device_map={'': 'cpu'})
     else:
         # For large models: load with specified device_map (e.g., "auto" for GPU+CPU offloading)
-        model = AutoModelForCausalLM.from_pretrained(model_id, config=config, dtype=torch.bfloat16,
+        model = AutoModelForCausalLM.from_pretrained(model_id, config=config, torch_dtype=torch.bfloat16,
                                                      attn_implementation="sdpa", low_cpu_mem_usage=True,
                                                      trust_remote_code=True, device_map=device_map,
                                                      max_memory={0: '80GiB'})
