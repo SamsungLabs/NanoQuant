@@ -1213,7 +1213,7 @@ if __name__ == "__main__":
             model = AutoModelForCausalLM.from_pretrained(
                 args.qmodel_ckpt,
                 device_map=device,
-                dtype="auto",
+                torch_dtype="auto",
                 low_cpu_mem_usage=True,
             )
             model.seqlen = args.seqlen
