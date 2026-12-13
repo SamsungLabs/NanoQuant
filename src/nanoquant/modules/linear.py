@@ -135,6 +135,9 @@ class NanoQuantLinear(nn.Module):
             else:
                 raise ValueError(f"Unknown kernel_type: {self.kernel_type}")
 
+            if self.bias is not None:
+                y = y + self.bias.to(y.dtype)
+
             if original_shape is not None:
                 y = y.view(original_shape[0], original_shape[1], -1)
 
@@ -153,6 +156,9 @@ class NanoQuantLinear(nn.Module):
         self.do_kernel_inference = True
         self.kernel_type = kernel_type
         self.dtype = dtype
+
+        if self.bias is not None:
+            self.bias = nn.Parameter(self.bias.to(dtype), requires_grad=False)
 
         if kernel_type == "gemlite":
             pad_multiple = int(getattr(self, "gemlite_pad_multiple", int(os.environ.get("GEMLITE_PAD_MULTIPLE",
@@ -241,8 +247,6 @@ class NanoQuantLinear(nn.Module):
         y_pad = self._gemlite_U_linear.forward_auto_no_warmup(h)  # [M, Np]
 
         y = y_pad[..., :N0] * self._gemlite_scale_post0
-        if self.bias is not None:
-            y = y + self.bias
         return y
 
     def _compute_forward(self, x, V, U, scale_pre, scale_mid, scale_post):
