@@ -9,6 +9,13 @@ from ..optimi import AdamW
 from ..core.compress_block import (factorize_and_replace, tune_fact, tune_nonfact)
 from ..modules.linear import NanoQuantLinear
 from ..utils.eval_utils import evaluate_ppl_after_block
+from ..utils.hf_compat import (
+    disable_activation_checkpointing,
+    enable_activation_checkpointing,
+    resolve_layer_kwargs,
+    sanitize_layer_kwargs,
+    unwrap_layer_output,
+)
 from ..utils.load_utils import cache_inputs_and_kwargs, load_tokenizer
 from ..utils.utils import (calculate_ranks, cleanup_memory, find_layers, get_decoder_layers, get_layers_to_factorize,
                            set_seed)
@@ -26,11 +33,11 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
     dev = "cuda"
     # adjust model configs
     model.cpu()
-    model.gradient_checkpointing_disable()
+    disable_activation_checkpointing(model)
     model.eval()
     model.config.use_cache = False
     # adjust fp model configs
-    fp_model.gradient_checkpointing_disable()
+    disable_activation_checkpointing(fp_model)
     fp_model.eval()
     fp_model.config.use_cache = False
     # get relevant blocks/layers
@@ -41,10 +48,7 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
     admm_ranks = calculate_ranks(model, layers_to_factorize, quant_config)
     # get kwargs
     original_inputs, kwargs = cache_inputs_and_kwargs(fp_model, dataloader, dev)
-    kwargs = {k: v.detach() if isinstance(v, torch.Tensor) else v for k, v in kwargs.items()}
-    kwargs['use_cache'] = False
-    if 'past_key_value' in kwargs:
-        kwargs['past_key_value'] = None
+    kwargs = sanitize_layer_kwargs(kwargs)
     # get inputs
     compressed_inputs = original_inputs.clone().detach().cpu()
 
@@ -54,12 +58,13 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
         # move qblock and fp_block to gpu
         q_block = q_blocks[i].to(dev)
         fp_block = fp_blocks[i].to(dev)
+        block_kwargs = resolve_layer_kwargs(kwargs, i, model)
         # Calculate target outputs in batches to minimize CPU-GPU transfers
         with torch.no_grad():
             target_outputs = torch.zeros_like(original_inputs)
             for j in range(quant_config['num_calib_samples']):
                 batch_input = original_inputs[j:j + 1].to(dev)
-                batch_output = fp_block(batch_input, **kwargs)[0]
+                batch_output = unwrap_layer_output(fp_block(batch_input, **block_kwargs))
                 target_outputs[j:j + 1] = batch_output.cpu().detach()
         # get qblock inputs
         tuning_inputs = compressed_inputs.clone().detach()
@@ -85,7 +90,7 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
             # 1/3) tune non-factorized, full-precision weights to absorb quant error
             if quant_config['tune_nonfact']:
                 print(f"\t(1/3) Block {i+1}/{len(q_blocks)}, {name} | Tuning Non-Factorized Weights...")
-                tune_nonfact(q_block, tuning_inputs, target_outputs, importance, kwargs, quant_config)
+                tune_nonfact(q_block, tuning_inputs, target_outputs, importance, block_kwargs, quant_config)
                 cleanup_memory()
             # 2/3) ADMM to factorize/initialize low-rank binary matrices and scales
             print(f"\t(2/3) Block {i+1}/{len(q_blocks)}, {name} | Initialization via ADMM...")
@@ -96,7 +101,7 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
             # 3/3) tune low-rank binary and scales
             if quant_config['tune_fact']:
                 print(f"\t(3/3) Block {i+1}/{len(q_blocks)}, {name} | Tuning Factorized Weights...")
-                tune_fact(q_block, nano_linear, tuning_inputs, target_outputs, importance, kwargs, quant_config)
+                tune_fact(q_block, nano_linear, tuning_inputs, target_outputs, importance, block_kwargs, quant_config)
                 cleanup_memory()
             cleanup_memory()
 
@@ -109,7 +114,7 @@ def compress_block_recon(model, fp_model, dataloader, quant_config):
         with torch.no_grad():
             for j in range(quant_config['num_calib_samples']):
                 batch_input = compressed_inputs[j:j + 1].to(dev)
-                batch_output = q_block(batch_input, **kwargs)[0]
+                batch_output = unwrap_layer_output(q_block(batch_input, **block_kwargs))
                 compressed_inputs[j:j + 1] = batch_output.cpu().detach()
         q_blocks[i] = q_block.cpu()
 
@@ -202,11 +207,8 @@ def compress_model_recon(model, fp_model, dataloader, quant_config, dev="cuda"):
             pad_token_id = model.config.pad_token_id
 
     model.train()
-    # Enable Gradient Checkpointing to save VRAM
-    if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable()
-    elif hasattr(model, "model") and hasattr(model.model, "gradient_checkpointing_enable"):
-        model.model.gradient_checkpointing_enable()
+    # Enable activation/gradient checkpointing to save VRAM
+    enable_activation_checkpointing(model, use_reentrant=True)
     model.cuda()
 
     params_to_tune = []

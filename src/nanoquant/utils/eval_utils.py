@@ -34,10 +34,18 @@ def evaluate_ppl(model, testenc, dev, dataset_name, args=None, verbose=True):
     effective_seqlen = seqlen
     nll_seqlen = seqlen - 1
     if use_bos_stride:
-        effective_seqlen -= 1  # Reserve one position for BOS token
-        nll_seqlen += 1
-        bos_tensor = torch.tensor([[model.generation_config.bos_token_id]], device=model.device)
-        print("Inject bos_token_id for Gemma model")
+        bos_id = getattr(getattr(model, "generation_config", None), "bos_token_id", None)
+        if bos_id is None:
+            bos_id = getattr(model.config, "bos_token_id", None)
+        if isinstance(bos_id, (list, tuple)):
+            bos_id = bos_id[0] if bos_id else None
+        if bos_id is not None:
+            effective_seqlen -= 1  # Reserve one position for BOS token
+            nll_seqlen += 1
+            bos_tensor = torch.tensor([[int(bos_id)]], device=model.device)
+            print("Inject bos_token_id for Gemma model")
+        else:
+            use_bos_stride = False
 
     if verbose:
         print(f'Evaluating perplexity on {dataset_name} - num_samples={nsamples}, seqlen={seqlen}')

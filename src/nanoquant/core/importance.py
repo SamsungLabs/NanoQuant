@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from cut_cross_entropy import linear_cross_entropy
 from tqdm import tqdm
 
+from ..utils.hf_compat import enable_activation_checkpointing
 from ..utils.utils import cleanup_memory
 
 # Gradient Scaling Factor to prevent underflow (Numerical Stability)
@@ -287,8 +288,7 @@ def collect_stats(model, dataloader, dev, use_truefisher=False, model_offload=Fa
         model.enable_input_require_grads()
     if hasattr(model.config, "use_cache"):
         model.config.use_cache = False
-    if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable()
+    enable_activation_checkpointing(model, use_reentrant=True)
 
     stats = {
         'i_norm': defaultdict(lambda: torch.zeros(0, dtype=torch.float32, device=stats_device)),

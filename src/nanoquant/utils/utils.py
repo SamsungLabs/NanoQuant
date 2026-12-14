@@ -76,7 +76,7 @@ def find_layers(module, layers=None, name=''):
 
 def get_layers_to_factorize(model_type: str) -> list[str]:
     """Returns a list of sublayers to factorize based on the model architecture."""
-    if model_type in ["llama", "mistral", "mixtral", "mobilellm", "qwen3"] or model_type.startswith("gemma"):
+    if model_type in ["llama", "mistral", "mixtral", "mobilellm", "qwen2", "qwen3"] or model_type.startswith("gemma"):
         ret = [
             'self_attn.q_proj',
             'self_attn.v_proj',
@@ -105,7 +105,7 @@ def get_decoder_layers(model):
     Returns the list of decoder layers based on the model architecture.
     """
     model_type = model.config.model_type
-    if model_type in ["llama", "mistral", "mixtral", "mobilellm", "qwen3"] or model_type.startswith("gemma"):
+    if model_type in ["llama", "mistral", "mixtral", "mobilellm", "qwen2", "qwen3"] or model_type.startswith("gemma"):
         return model.model.layers
     elif model_type == "opt":
         return model.model.decoder.layers

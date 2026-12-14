@@ -11,6 +11,7 @@ from ..optimi import AdamW
 from .admm_dbf import factorize_admm_dbf
 from .admm_nq import factorize_admm_nanoquant
 from ..modules.linear import NanoQuantLinear
+from ..utils.hf_compat import unwrap_layer_output
 from ..utils.utils import cleanup_memory, find_layers, set_seed
 
 
@@ -77,7 +78,7 @@ def tune_nonfact(block, block_inputs, block_target_outputs, importance, kwargs, 
         for i in range(num_samples):
             idx = data_idx[i].item()
             # get output and loss
-            y = block(block_inputs[idx:idx + 1], **kwargs)[0]
+            y = unwrap_layer_output(block(block_inputs[idx:idx + 1], **kwargs))
             loss = fused_weighted_mse(y, block_target_outputs[idx:idx + 1], importance)
             # backprop
             (loss / batch_size).backward()
@@ -181,7 +182,7 @@ def tune_fact(block, target_linear, block_inputs, block_target_outputs, importan
         for i in range(num_samples):
             idx = data_idx[i].item()
             # get output and loss
-            y = block(block_inputs[idx:idx + 1], **kwargs)[0]
+            y = unwrap_layer_output(block(block_inputs[idx:idx + 1], **kwargs))
             loss = fused_weighted_mse(y, block_target_outputs[idx:idx + 1], importance)
             # backprop
             (loss / batch_size).backward()
