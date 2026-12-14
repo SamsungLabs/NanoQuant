@@ -35,8 +35,6 @@ import torch.nn as nn
 from huggingface_hub import (PyTorchModelHubMixin, create_repo, snapshot_download)
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from ..core.compress_model import compress_block_recon, compress_model_recon
-from ..core.importance import collect_stats, get_shrunk_stats, register_stats
 from ..modules.linear import NanoQuantLinear
 from ..utils.data_utils import get_calib_loader, prepare_dataset
 from ..utils.load_utils import (get_compressed_state_dict, load_compressed_model, load_model, load_tokenizer)
@@ -326,6 +324,9 @@ class NanoQuantModel(nn.Module, PyTorchModelHubMixin):
             Quantized PyTorch model
         """
         # Convert config to dict for compatibility with existing functions
+        from ..core.compress_model import compress_block_recon, compress_model_recon
+        from ..core.importance import collect_stats, get_shrunk_stats, register_stats
+
         quant_dict = quant_config.to_dict()
 
         # Load model and fp_model

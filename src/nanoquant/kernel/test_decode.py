@@ -16,17 +16,22 @@ from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Union
 
 import torch
-from transformers import AutoModelForCausalLM
 
 # add path to include custom modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))  # noqa: E402
 
 from ..modules.linear import NanoQuantLinear
+from ..utils.hf_compat import (
+    cache_forward_kwargs,
+    forward_cache_param_name,
+    get_static_cache_batch_size,
+    get_static_cache_max_len,
+    load_pretrained_causal_lm,
+    make_static_cache,
+)
 from ..utils.load_utils import load_compressed_model  # noqa: F401
 from ..utils.load_utils import load_tokenizer
 from ..utils.utils import set_seed
-
-torch.set_grad_enabled(False)
 
 
 def str2bool(value):
@@ -369,6 +374,10 @@ def logits_to_probs_last(
 
 
 def sample_from_last(logits_last: torch.Tensor, temperature: float = 1.0, top_k: Optional[int] = None):
+    """Sample next token from [B, V]; for temperature <= 0, returns deterministic argmax and probs=None."""
+    if float(temperature) <= 0.0:
+        idx_next = torch.argmax(logits_last, dim=-1, keepdim=True).to(dtype=torch.long)
+        return idx_next, None
     probs = logits_to_probs_last(logits_last, temperature, top_k)
     idx_next = multinomial_sample_one_no_sync(probs)
     return idx_next, probs
@@ -383,13 +392,15 @@ def sample_full(logits: torch.Tensor, temperature: float = 1.0, top_k: Optional[
 # (Optional) Compileable decode step: Capture only model forward (RNG excluded)
 # ------------------------------------------------------------
 def build_compiled_decode_step(model):
+    cache_param = forward_cache_param_name(model)
+
     @torch.no_grad()
     def decode_logits_step(cur_token: torch.Tensor, past_kv, cache_position: torch.Tensor):
         logits = model(
             cur_token.to(dtype=torch.long),
-            past_key_values=past_kv,
             cache_position=cache_position.to(dtype=torch.long),
             use_cache=True,
+            **{cache_param: past_kv},
         )[0]
         return logits[:, -1]  # [B, V]
 
@@ -409,17 +420,16 @@ def build_compiled_decode_step(model):
 def decode_one_tokens(model, cur_token, past_kv, cache_position, top_k: int = 5, temperature: float = 0.6):
     logits = model(
         cur_token.to(dtype=torch.long),
-        past_key_values=past_kv,
         cache_position=cache_position.to(dtype=torch.long),
         use_cache=True,
+        **cache_forward_kwargs(model, past_kv),
     )[0]
     next_token, _ = sample_full(logits, temperature=temperature, top_k=top_k)
     return next_token, logits
 
 
 def make_cache(model, batch_size: int, max_cache_len: int, device, dtype):
-    from transformers import StaticCache
-    return StaticCache(model.config, batch_size, max_cache_len, layer_device_map=None, device=device, dtype=dtype)
+    return make_static_cache(model, batch_size, max_cache_len, device=device, dtype=dtype)
 
 
 def _sdpa_ctx(device):
@@ -533,8 +543,8 @@ def generate(
 
     # Ensure cache is big enough AND batch-size compatible
     needed = int(seq_length + max_new_tokens)
-    cache_bs = getattr(past_kv, "batch_size", batch_size) if past_kv is not None else batch_size
-    cache_len = getattr(past_kv, "max_cache_len", 0) if past_kv is not None else 0
+    cache_bs = get_static_cache_batch_size(past_kv, batch_size)
+    cache_len = get_static_cache_max_len(past_kv)
 
     if (past_kv is None) or (cache_len < needed) or (cache_bs != batch_size):
         past_kv = make_cache(model, batch_size, needed, device, dtype)
@@ -550,9 +560,9 @@ def generate(
     try:
         logits = model(
             **inputs,
-            past_key_values=past_kv,
             cache_position=cache_position_prefill,
             use_cache=True,
+            **cache_forward_kwargs(model, past_kv),
         )[0]
     except Exception:
         _zeus_end(zeus_monitor, "prefill", cancel=True)
@@ -1135,6 +1145,7 @@ def run_interactive(model, tokenizer, compile_flag: bool, args):
 # CLI
 # ------------------------------------------------------------
 if __name__ == "__main__":
+    torch.set_grad_enabled(False)
     parser = argparse.ArgumentParser(description="Token-per-second benchmark sweep (torch.compile + Zeus)")
 
     # model
@@ -1210,10 +1221,10 @@ if __name__ == "__main__":
     # load model
     if args.qmodel_ckpt:
         if "aqlm" in args.qmodel_ckpt.lower():
-            model = AutoModelForCausalLM.from_pretrained(
+            model = load_pretrained_causal_lm(
                 args.qmodel_ckpt,
                 device_map=device,
-                torch_dtype="auto",
+                dtype="auto",
                 low_cpu_mem_usage=True,
             )
             model.seqlen = args.seqlen
@@ -1234,9 +1245,9 @@ if __name__ == "__main__":
                     module._prepare_kernel(kernel_type=args.quant_kernel_type, dtype=dtype)
 
     else:
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_pretrained_causal_lm(
             args.model_name,
-            torch_dtype=dtype,
+            dtype=dtype,
             attn_implementation="sdpa",
             low_cpu_mem_usage=True,
             trust_remote_code=True,
